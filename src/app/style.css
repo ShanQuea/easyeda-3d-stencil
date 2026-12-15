@@ -482,7 +482,7 @@ button.link:hover:not(:disabled) {
 	inset: 0;
 	padding: 88px 24px 84px;
 	background: var(--bg);
-	cursor: grab;
+	cursor: default;
 	touch-action: none;
 }
 
@@ -531,6 +531,13 @@ button.link:hover:not(:disabled) {
 	margin-left: 8px;
 	color: var(--muted);
 	border-top-style: dashed;
+}
+
+.marquee {
+	position: absolute;
+	border: 1px solid var(--accent);
+	background: rgba(76, 157, 255, 0.12);
+	pointer-events: none;
 }
 
 .pad-panel {
