@@ -2,7 +2,7 @@ import type { BoardData, Bounds, CutSheet, JigResult, Mesh, Pad, PadEdit, Paths,
 import type { LoadedBoard } from './host';
 import type { Key, Lang } from './i18n';
 import type { Marker, SceneItem } from './viewer';
-import { applyNozzle, area, autoSheetSize, bounds, buildMesh, cutSheet, DEFAULT_PARAMS, difference, findEdit, generateJig, generateStencil, loadBoard, NOZZLE_PRESETS, NOZZLE_RANGE, nozzlePreset, pickPad, setPadEdits, splitPads, to3mf, toDxf, toMm, toStl, toSvg } from '../core';
+import { applyNozzle, area, autoSheetSize, bounds, buildMesh, cutSheet, DEFAULT_PARAMS, difference, findEdit, generateJig, generateStencil, loadBoard, NOZZLE_PRESETS, NOZZLE_RANGE, nozzlePreset, pickPad, setPadEdits, splitPads, to3mf, toDxf, toMm, toStep, toStl, toSvg } from '../core';
 import { demoGerbers } from '../core/demo';
 import { DOCK_MAX } from '../window';
 import { dockWindow, hostLanguage, inEda, readBoardThickness, readFiles, readFromEda, saveFile } from './host';
@@ -30,7 +30,7 @@ const COLORS = {
 };
 
 type ViewMode = 'print' | 'cut' | 'assembled';
-type ExportFormat = 'stl' | '3mf' | 'dxf' | 'svg';
+type ExportFormat = 'stl' | '3mf' | 'step' | 'dxf' | 'svg';
 
 const $ = <T extends HTMLElement>(selector: string): T => document.querySelector<T>(selector)!;
 
@@ -999,6 +999,11 @@ async function exportAs(format: ExportFormat): Promise<void> {
 		fileName = `${base}_laser.${format}`;
 		data = new TextEncoder().encode(format === 'dxf' ? toDxf(sheet) : toSvg(sheet)).buffer as ArrayBuffer;
 		mime = format === 'dxf' ? 'application/dxf' : 'image/svg+xml';
+	}
+	else if (format === 'step') {
+		fileName = jig ? `${base}_jig.step` : `${base}_stencil_${fmt(params.thickness)}mm.step`;
+		data = new TextEncoder().encode(toStep(jig ? jig.model.regions : result!.model.regions, fileName)).buffer as ArrayBuffer;
+		mime = 'model/step';
 	}
 	else {
 		const mesh = jig ? jig.mesh : result!.mesh;
