@@ -26,6 +26,7 @@ export * from './mesh';
 export * from './outline';
 export * from './pads';
 export * from './stencil';
+export * from './step';
 export * from './strips';
 
 export interface GerberSources {

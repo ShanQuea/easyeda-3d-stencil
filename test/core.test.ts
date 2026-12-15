@@ -35,6 +35,7 @@ import {
 	splitPads,
 	to3mf,
 	toDxf,
+	toStep,
 	toStl,
 	toSvg,
 } from '../src/core';
@@ -505,5 +506,40 @@ describe('manual pad edits', () => {
 		expect(setPadEdits(many, pads, [0, 1, 2], 1)).toEqual([]);
 		// 锚点落空的改动不生效
 		expect(applyPadEdits(data.paste.top, [{ x: 10 ** 9, y: 0, scale: 0 }]).off).toBe(0);
+	});
+});
+
+describe('step export', () => {
+	// 每条边正好被两个面用到、方向相反，壳才是闭合的
+	function check(text: string): { solids: number; faces: number } {
+		const uses = new Map<string, string[]>();
+		for (const [, edge, sense] of text.matchAll(/ORIENTED_EDGE\('',\*,\*,#(\d+),\.(T|F)\.\)/g)) {
+			uses.set(edge, [...(uses.get(edge) ?? []), sense]);
+		}
+		const curves = [...text.matchAll(/^#(\d+)=EDGE_CURVE/gm)].map(m => m[1]);
+		expect(uses.size).toBe(curves.length);
+		for (const id of curves) {
+			expect(uses.get(id)?.sort()).toEqual(['F', 'T']);
+		}
+		expect(text).toMatch(/^ISO-10303-21;/);
+		expect(text.trimEnd()).toMatch(/END-ISO-10303-21;$/);
+		return { solids: (text.match(/MANIFOLD_SOLID_BREP/g) ?? []).length, faces: (text.match(/ADVANCED_FACE/g) ?? []).length };
+	}
+
+	it('writes a closed prism with a hole', () => {
+		const plate = difference([rect(0, 0, 10000, 6000)], [rect(0, 0, 2000, 2000)]);
+		const { solids, faces } = check(toStep([{ paths: plate, height: 0.2 }], '测试 \'板\''));
+		expect(solids).toBe(1);
+		// 顶、底 + 外圈 4 个侧面 + 孔 4 个侧面
+		expect(faces).toBe(10);
+	});
+
+	it('exports every body of the demo stencil and jig', () => {
+		const data = loadBoard(demoGerbers());
+		const { model } = generateStencil(data, DEFAULT_PARAMS);
+		const stencil = check(toStep(model.regions));
+		expect(stencil.solids).toBeGreaterThanOrEqual(2);
+		const jig = check(toStep(generateJig(data, { ...DEFAULT_PARAMS, method: 'jig' }).model.regions));
+		expect(jig.solids).toBeGreaterThanOrEqual(3);
 	});
 });
