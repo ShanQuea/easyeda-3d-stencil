@@ -167,3 +167,11 @@ export function setPadEdit(edits: PadEdit[], pads: Pad[], index: number, scale: 
 	}
 	return [...rest, { x: pad.anchor.x, y: pad.anchor.y, scale: Math.max(0, Math.round(scale * 100) / 100) }];
 }
+
+export function setPadEdits(edits: PadEdit[], pads: Pad[], indices: Iterable<number>, scale: number): PadEdit[] {
+	let next = edits;
+	for (const index of indices) {
+		next = setPadEdit(next, pads, index, scale);
+	}
+	return next;
+}

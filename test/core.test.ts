@@ -31,6 +31,7 @@ import {
 	pickPad,
 	rect,
 	setPadEdit,
+	setPadEdits,
 	splitPads,
 	to3mf,
 	toDxf,
@@ -496,6 +497,12 @@ describe('manual pad edits', () => {
 		}
 
 		expect(setPadEdit(edits, pads, 0, 1)).toEqual([]);
+
+		// 批量：一次改多个，同一个孔重复给也只留一条
+		const many = setPadEdits(edits, pads, [0, 1, 2, 2], 0);
+		expect(many).toHaveLength(3);
+		expect(applyPadEdits(data.paste.top, many).off).toBe(3);
+		expect(setPadEdits(many, pads, [0, 1, 2], 1)).toEqual([]);
 		// 锚点落空的改动不生效
 		expect(applyPadEdits(data.paste.top, [{ x: 10 ** 9, y: 0, scale: 0 }]).off).toBe(0);
 	});
