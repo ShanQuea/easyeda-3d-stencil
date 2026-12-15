@@ -527,6 +527,51 @@ button.link:hover:not(:disabled) {
 	color: #ff5d5d;
 }
 
+.cut-legend i.gray {
+	margin-left: 8px;
+	color: var(--muted);
+	border-top-style: dashed;
+}
+
+.pad-panel {
+	position: absolute;
+	right: 12px;
+	/* 窄窗口里会和左下角的统计条撞上，抬到它上面 */
+	bottom: 76px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: 220px;
+	padding: 10px 12px;
+	background: rgba(26, 30, 37, 0.94);
+	backdrop-filter: blur(6px);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	cursor: default;
+}
+
+.pad-panel header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+}
+
+.pad-panel header button {
+	padding: 0 6px;
+	font-size: 16px;
+	line-height: 1;
+}
+
+.pad-panel input[type='range'] {
+	width: 100%;
+	margin: 0;
+	accent-color: var(--accent);
+}
+
+.pad-panel .link {
+	align-self: flex-start;
+}
+
 .cut-legend em {
 	margin-left: 12px;
 	font-style: normal;

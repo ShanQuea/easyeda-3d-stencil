@@ -1,8 +1,8 @@
-import type { BoardData, CutSheet, JigResult, Mesh, StencilParams, StencilResult } from '../core';
+import type { BoardData, CutSheet, JigResult, Mesh, Pad, PadEdit, Paths, StencilParams, StencilResult } from '../core';
 import type { LoadedBoard } from './host';
 import type { Key, Lang } from './i18n';
 import type { Marker, SceneItem } from './viewer';
-import { applyNozzle, area, autoSheetSize, bounds, buildMesh, cutSheet, DEFAULT_PARAMS, difference, generateJig, generateStencil, loadBoard, NOZZLE_PRESETS, NOZZLE_RANGE, nozzlePreset, to3mf, toDxf, toStl, toSvg } from '../core';
+import { applyNozzle, area, autoSheetSize, bounds, buildMesh, cutSheet, DEFAULT_PARAMS, difference, findEdit, generateJig, generateStencil, loadBoard, NOZZLE_PRESETS, NOZZLE_RANGE, nozzlePreset, pickPad, setPadEdit, splitPads, to3mf, toDxf, toMm, toStl, toSvg } from '../core';
 import { demoGerbers } from '../core/demo';
 import { DOCK_MAX } from '../window';
 import { dockWindow, hostLanguage, inEda, readBoardThickness, readFiles, readFromEda, saveFile } from './host';
@@ -11,6 +11,9 @@ import { flipOnto, Viewer } from './viewer';
 
 const STORAGE_KEY = 'easyeda-3d-stencil.params';
 const GROUPS_KEY = 'easyeda-3d-stencil.groups';
+const PADS_KEY = 'easyeda-3d-stencil.pads';
+// 手动改孔的记录按板子存，留最近这么多块
+const PADS_BOARDS = 30;
 // PLA 密度（g/mm³），估用料
 const PLA_DENSITY = 1.24e-3;
 const PAD_HEIGHT = 0.035;
@@ -47,6 +50,10 @@ let pending = 0;
 let customNozzle = false;
 // 问题列表每类点到第几处了
 const focusIndex = new Map<string, number>();
+// 当前板子当前这面的焊盘（Gerber 原坐标），和手动改孔的记录
+let pads: { key: string; list: Pad[] } | undefined;
+let padEdits: PadEdit[] = [];
+let selectedPad = -1;
 
 function loadParams(): StencilParams {
 	try {
@@ -72,6 +79,75 @@ function saveParams(): void {
 	catch {
 		// 隐私模式之类的存不了就算了
 	}
+}
+
+function padsKey(): string {
+	return board ? `${board.name}|${params.side}` : '';
+}
+
+function currentPads(): Pad[] {
+	const key = padsKey();
+	if (!board) {
+		return [];
+	}
+	if (pads?.key !== key) {
+		pads = { key, list: splitPads(board.data.paste[params.side]) };
+	}
+	return pads.list;
+}
+
+function readAllEdits(): Record<string, PadEdit[]> {
+	try {
+		const saved = JSON.parse(localStorage.getItem(PADS_KEY) ?? '{}') as Record<string, unknown>;
+		const out: Record<string, PadEdit[]> = {};
+		for (const [key, list] of Object.entries(saved)) {
+			if (Array.isArray(list)) {
+				out[key] = list.filter((e): e is PadEdit => [e?.x, e?.y, e?.scale].every(v => typeof v === 'number' && Number.isFinite(v)));
+			}
+		}
+		return out;
+	}
+	catch {
+		return {};
+	}
+}
+
+function loadEdits(): void {
+	padEdits = board ? readAllEdits()[padsKey()] ?? [] : [];
+	selectedPad = -1;
+}
+
+function saveEdits(): void {
+	if (!board) {
+		return;
+	}
+	const all = readAllEdits();
+	const key = padsKey();
+	delete all[key];
+	if (padEdits.length) {
+		all[key] = padEdits;
+	}
+	// 后写的排在后面，超了就丢最早的
+	const entries = Object.entries(all).slice(-PADS_BOARDS);
+	try {
+		localStorage.setItem(PADS_KEY, JSON.stringify(Object.fromEntries(entries)));
+	}
+	catch {
+		// 存不了就只在这次打开里有效
+	}
+}
+
+function editPad(index: number, scale: number): void {
+	padEdits = setPadEdit(padEdits, currentPads(), index, scale);
+	saveEdits();
+	schedule(true);
+}
+
+function resetEdits(): void {
+	padEdits = [];
+	selectedPad = -1;
+	saveEdits();
+	schedule(true);
 }
 
 function fmt(value: number, digits = 2): string {
@@ -152,6 +228,7 @@ function syncControls(): void {
 		button.classList.toggle('on', button.dataset.value === viewMode);
 	}
 	$('#view-issues').hidden = viewMode === 'cut' || params.method === 'jig';
+	$('#view-cut').textContent = t(params.method === 'laser' ? 'view.cut' : 'view.pads');
 }
 
 function bindControls(): void {
@@ -245,11 +322,15 @@ function loadGroups(): Record<string, boolean> {
 }
 
 function setParam(key: keyof StencilParams, value: unknown): void {
+	const side = params.side;
 	params = normalize({ ...params, [key]: value });
+	if (params.side !== side) {
+		loadEdits();
+	}
 	changed();
 }
 
-// 激光切的是平片，没有围框可选；打印模式没有切割图
+// 激光切的是平片，没有围框可选；钢网架没有开孔图
 function normalize(next: StencilParams): StencilParams {
 	if (next.method === 'laser' && (next.frameMode === 'full' || next.frameMode === 'corners')) {
 		next = { ...next, frameMode: 'none' };
@@ -260,7 +341,7 @@ function normalize(next: StencilParams): StencilParams {
 	if (next.method === 'laser' && viewMode === 'print') {
 		viewMode = 'cut';
 	}
-	if (next.method !== 'laser' && viewMode === 'cut') {
+	if (next.method === 'jig' && viewMode === 'cut') {
 		viewMode = 'print';
 	}
 	return next;
@@ -290,7 +371,7 @@ function schedule(keepCamera: boolean): void {
 				jig = generateJig(board!.data, params);
 			}
 			else {
-				result = generateStencil(board!.data, params);
+				result = generateStencil(board!.data, params, padEdits);
 			}
 		}
 		catch (error) {
@@ -338,7 +419,7 @@ function renderScene(keepCamera: boolean): void {
 
 	if (assembled) {
 		// 板子和焊盘只跟外形、开孔有关，改别的参数不用重建
-		const key = JSON.stringify([params.side, params.boardThickness, params.compensation, params.keepWebs, params.mergeRows, params.stripPaste, params.nozzle, board?.name, model.apertures.length]);
+		const key = JSON.stringify([params.side, params.boardThickness, params.compensation, params.keepWebs, params.mergeRows, params.stripPaste, params.nozzle, board?.name, model.apertures.length, padEdits]);
 		if (preview?.key !== key) {
 			preview = {
 				key,
@@ -379,10 +460,91 @@ function renderCut(): void {
 	// 片子填浅色、开孔挖空；描边不随缩放变粗，放大看细间距也清楚
 	const d = (paths: CutSheet['outline']) => paths.map(path => `M${path.map(p => `${p.X} ${-p.Y}`).join('L')}Z`).join('');
 	const line = 'fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round"';
+	// 改过的孔画出原焊盘的虚线轮廓，选中的那个描一圈高亮
+	const list = currentPads();
+	const edited = list.filter(pad => findEdit(padEdits, pad)).flatMap(pad => toCut(pad.paths));
+	const selected = list[selectedPad] ? toCut(list[selectedPad].paths) : [];
 	$('#cut-svg').innerHTML = `<path d="${d([...sheet.outline, ...sheet.apertures])}" fill="#dfe4ea" fill-rule="evenodd"/>`
 		+ `<path d="${d(sheet.outline)}" ${line} stroke="#2f6fe0" stroke-width="1.5"/>`
-		+ `<path d="${d(sheet.apertures)}" ${line} stroke="#e5484d" stroke-width="1"/>`;
+		+ `<path d="${d(sheet.apertures)}" ${line} stroke="#e5484d" stroke-width="1"/>`
+		+ `<path d="${d(edited)}" ${line} stroke="#6b7486" stroke-width="1" stroke-dasharray="4 3"/>`
+		+ `<path d="${d(selected)}" ${line} stroke="#4c9dff" stroke-width="2.5"/>`;
 	applyCutBox();
+	renderPadPanel();
+}
+
+// Gerber 原坐标 ↔ 开孔图坐标。开孔图 = 模型再左右镜像（从刷锡那面看）
+function toCut(paths: Paths): Paths {
+	const { mirrored, shift } = result!.model;
+	return paths.map(path => path.map(p => ({ X: -((mirrored ? -p.X : p.X) + shift.x), Y: p.Y + shift.y })).reverse());
+}
+
+function fromCut(x: number, y: number): { x: number; y: number } {
+	const { mirrored, shift } = result!.model;
+	const mx = -x - shift.x;
+	return { x: mirrored ? -mx : mx, y: y - shift.y };
+}
+
+function renderPadPanel(): void {
+	const panel = $('#pad-panel');
+	const pad = currentPads()[selectedPad];
+	panel.hidden = !pad || viewMode !== 'cut';
+	if (panel.hidden) {
+		return;
+	}
+	const box = bounds(pad.paths)!;
+	$('#pad-title').textContent = t('pad.title', fmt(toMm(box.maxX - box.minX)), fmt(toMm(box.maxY - box.minY)));
+	const scale = findEdit(padEdits, pad)?.scale ?? 1;
+	$<HTMLInputElement>('#pad-off').checked = scale <= 0;
+	const percent = String(Math.round((scale > 0 ? scale : 1) * 100));
+	for (const id of ['#pad-scale', '#pad-range']) {
+		const input = $<HTMLInputElement>(id);
+		input.disabled = scale <= 0;
+		if (document.activeElement !== input) {
+			input.value = percent;
+		}
+	}
+	$('#pad-reset').hidden = scale >= 1;
+}
+
+function bindPadPanel(): void {
+	const panel = $('#pad-panel');
+	// 面板上的操作别被当成拖动开孔图
+	for (const type of ['pointerdown', 'wheel', 'dblclick'] as const) {
+		panel.addEventListener(type, e => e.stopPropagation());
+	}
+	const close = (): void => {
+		selectedPad = -1;
+		renderCut();
+	};
+	$('#pad-close').addEventListener('click', close);
+	window.addEventListener('keydown', (e) => {
+		if (e.key === 'Escape' && selectedPad >= 0) {
+			close();
+		}
+	});
+	$<HTMLInputElement>('#pad-off').addEventListener('change', (e) => {
+		const off = (e.target as HTMLInputElement).checked;
+		editPad(selectedPad, off ? 0 : Number($<HTMLInputElement>('#pad-scale').value) / 100 || 1);
+	});
+	const onScale = (input: HTMLInputElement, live: boolean): void => {
+		const value = Number(input.value);
+		if (input.value === '' || !Number.isFinite(value)) {
+			return;
+		}
+		const clamped = Math.min(100, Math.max(30, value));
+		$<HTMLInputElement>(input.id === 'pad-range' ? '#pad-scale' : '#pad-range').value = String(clamped);
+		if (live) {
+			editPad(selectedPad, clamped / 100);
+		}
+	};
+	const scaleInput = $<HTMLInputElement>('#pad-scale');
+	scaleInput.addEventListener('input', () => onScale(scaleInput, true));
+	scaleInput.addEventListener('blur', renderPadPanel);
+	const range = $<HTMLInputElement>('#pad-range');
+	range.addEventListener('input', () => onScale(range, false));
+	range.addEventListener('change', () => onScale(range, true));
+	$('#pad-reset').addEventListener('click', () => editPad(selectedPad, 1));
 }
 
 function applyCutBox(): void {
@@ -404,8 +566,10 @@ function bindCutView(): void {
 		applyCutBox();
 	}, { passive: false });
 	let last: { x: number; y: number } | undefined;
+	let start: { x: number; y: number } | undefined;
 	view.addEventListener('pointerdown', (e) => {
 		last = { x: e.clientX, y: e.clientY };
+		start = { ...last };
 		view.setPointerCapture(e.pointerId);
 		view.classList.add('dragging');
 	});
@@ -421,9 +585,22 @@ function bindCutView(): void {
 	});
 	const end = () => {
 		last = undefined;
+		start = undefined;
 		view.classList.remove('dragging');
 	};
-	view.addEventListener('pointerup', end);
+	// 没怎么挪就松开算点击：点中哪个孔就选哪个，点空白处取消选择
+	view.addEventListener('pointerup', (e) => {
+		const click = start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4;
+		end();
+		if (!click || !result) {
+			return;
+		}
+		const p = toSvg(e.clientX, e.clientY);
+		const raw = fromCut(p.x, -p.y);
+		const reach = 6 / svg.getScreenCTM()!.a;
+		selectedPad = pickPad(currentPads(), raw.x, raw.y, reach);
+		renderCut();
+	});
 	view.addEventListener('pointercancel', end);
 	view.addEventListener('dblclick', () => {
 		cutBox = { ...cutHome };
@@ -597,7 +774,7 @@ function collectJigChecks(data: BoardData, { model }: JigResult): CheckItem[] {
 	return items;
 }
 
-function collectChecks(data: BoardData, { analysis, model }: StencilResult): CheckItem[] {
+function collectChecks(data: BoardData, { analysis, model, edited }: StencilResult): CheckItem[] {
 	const items: CheckItem[] = [];
 	const issues = (kind: string) => analysis.issues.filter(i => i.kind === kind);
 	if (!analysis.apertureCount) {
@@ -609,6 +786,10 @@ function collectChecks(data: BoardData, { analysis, model }: StencilResult): Che
 	}
 	if (params.method === 'laser') {
 		items.push({ level: 'info', text: t('check.laser', analysis.apertureCount) });
+	}
+	const { off, scaled } = edited;
+	if (off + scaled) {
+		items.push({ level: 'info', text: t('check.edited', off + scaled, off, scaled), action: { label: t('check.edited.action'), run: resetEdits } });
 	}
 	if (model.strips.length && !params.mergeRows && params.method === 'print') {
 		const pitch = Math.min(...model.strips.map(s => s.pitch));
@@ -646,11 +827,13 @@ function collectChecks(data: BoardData, { analysis, model }: StencilResult): Che
 function useBoard(loaded: LoadedBoard): void {
 	board = { name: loaded.name, data: loadBoard(loaded.sources) };
 	preview = undefined;
+	pads = undefined;
 	if (!board.data.paste[params.side].length && board.data.paste[params.side === 'top' ? 'bottom' : 'top'].length) {
 		// 这一面没东西而另一面有，直接切过去
 		params = { ...params, side: params.side === 'top' ? 'bottom' : 'top' };
 		syncControls();
 	}
+	loadEdits();
 	schedule(false);
 }
 
@@ -784,6 +967,7 @@ function bindStage(): void {
 		button.addEventListener('click', () => void exportAs(button.dataset.export as ExportFormat));
 	}
 	bindCutView();
+	bindPadPanel();
 	$('#lang').addEventListener('click', () => applyLang(getLang() === 'zh' ? 'en' : 'zh'));
 }
 
