@@ -4,6 +4,7 @@ import type { Paths } from './geom';
 import type { JigModel } from './jig';
 import type { Mesh } from './mesh';
 import type { OutlineMethod } from './outline';
+import type { PadEdit } from './pads';
 import type { Side, StencilModel, StencilParams } from './stencil';
 import { analyze } from './analyze';
 import { mirrorX } from './geom';
@@ -11,6 +12,7 @@ import { flattenImage, parseGerber } from './gerber';
 import { buildJig } from './jig';
 import { buildMesh } from './mesh';
 import { extractOutline } from './outline';
+import { applyPadEdits } from './pads';
 import { buildStencil } from './stencil';
 
 export * from './analyze';
@@ -22,6 +24,7 @@ export * from './jig';
 export * from './layers';
 export * from './mesh';
 export * from './outline';
+export * from './pads';
 export * from './stencil';
 export * from './strips';
 
@@ -43,6 +46,8 @@ export interface StencilResult {
 	model: StencilModel;
 	mesh: Mesh;
 	analysis: Analysis;
+	// 手动改的孔：不开的、缩小的各几个
+	edited: { off: number; scaled: number };
 }
 
 export function loadBoard(sources: GerberSources): BoardData {
@@ -70,9 +75,10 @@ export function effectiveParams(params: StencilParams): StencilParams {
 	return { ...params, compensation: 0, mergeRows: false, keepWebs: false, frameMode: 'none' };
 }
 
-export function generateStencil(data: BoardData, params: StencilParams): StencilResult {
+export function generateStencil(data: BoardData, params: StencilParams, edits: PadEdit[] = []): StencilResult {
 	const used = effectiveParams(params);
-	const model = buildStencil(data.board, data.paste[used.side], used);
+	const { paste, off, scaled } = applyPadEdits(data.paste[used.side], edits);
+	const model = buildStencil(data.board, paste, used);
 	const mesh = buildMesh(model.regions);
 	const analysis = analyze(model, used);
 	if (used.method === 'laser') {
@@ -80,7 +86,7 @@ export function generateStencil(data: BoardData, params: StencilParams): Stencil
 		analysis.narrowApertures = 0;
 		analysis.thinWebs = 0;
 	}
-	return { model, mesh, analysis };
+	return { model, mesh, analysis, edited: { off, scaled } };
 }
 
 // 切割图按使用姿态（从要刷锡的那面看过去）

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	analyze,
 	applyNozzle,
+	applyPadEdits,
 	area,
 	bounds,
 	buildMesh,
@@ -27,7 +28,10 @@ import {
 	parseGerber,
 	pathArea,
 	pickLayers,
+	pickPad,
 	rect,
+	setPadEdit,
+	splitPads,
 	to3mf,
 	toDxf,
 	toStl,
@@ -444,3 +448,55 @@ describe('fine-pitch strips', () => {
 function islandsCount(paths: ReturnType<typeof rect>[]): number {
 	return paths.filter(p => pathArea(p) > 0).length;
 }
+
+describe('manual pad edits', () => {
+	const data = loadBoard(demoGerbers());
+	const pads = splitPads(data.paste.top);
+
+	it('anchors every pad inside itself', () => {
+		expect(pads.length).toBe(data.paste.top.length);
+		for (const [i, pad] of pads.entries()) {
+			expect(pickPad(pads, pad.anchor.x, pad.anchor.y)).toBe(i);
+		}
+		// L 形焊盘重心在外面，锚点也要落在里面
+		const l = [[{ X: 0, Y: 0 }, { X: 3000, Y: 0 }, { X: 3000, Y: 500 }, { X: 500, Y: 500 }, { X: 500, Y: 3000 }, { X: 0, Y: 3000 }]];
+		const [pad] = splitPads(l);
+		expect(pickPad([pad], pad.anchor.x, pad.anchor.y)).toBe(0);
+	});
+
+	it('picks the nearest pad within reach', () => {
+		const two = splitPads([rect(0, 0, 1000, 1000), rect(5000, 0, 1000, 1000)]);
+		const left = pickPad(two, 0, 0);
+		const right = pickPad(two, 5000, 0);
+		expect(left).not.toBe(right);
+		expect(pickPad(two, 800, 0)).toBe(-1);
+		expect(pickPad(two, 800, 0, 400)).toBe(left);
+		expect(pickPad(two, 4300, 0, 400)).toBe(right);
+		expect(pickPad(two, 2500, 0, 400)).toBe(-1);
+	});
+
+	it('removes or shrinks one aperture and survives other parameter changes', () => {
+		const base = generateStencil(data, DEFAULT_PARAMS);
+		let edits = setPadEdit([], pads, 0, 0);
+		const off = generateStencil(data, DEFAULT_PARAMS, edits);
+		expect(off.analysis.apertureCount).toBe(base.analysis.apertureCount - 1);
+		expect(off.edited).toEqual({ off: 1, scaled: 0 });
+
+		edits = setPadEdit(edits, pads, 0, 0.5);
+		expect(edits).toHaveLength(1);
+		const half = applyPadEdits(data.paste.top, edits);
+		expect(half.scaled).toBe(1);
+		const padArea = area(pads[0].paths);
+		expect(area(data.paste.top) - area(half.paste)).toBeCloseTo(padArea * 0.75, 3);
+
+		for (const params of [{ ...DEFAULT_PARAMS, nozzle: 0.2, compensation: -0.03 }, { ...DEFAULT_PARAMS, method: 'laser' as const }]) {
+			const again = generateStencil(data, params, edits);
+			expect(again.edited).toEqual({ off: 0, scaled: 1 });
+			expect(inspectMesh(again.mesh).badEdges).toBe(0);
+		}
+
+		expect(setPadEdit(edits, pads, 0, 1)).toEqual([]);
+		// 锚点落空的改动不生效
+		expect(applyPadEdits(data.paste.top, [{ x: 10 ** 9, y: 0, scale: 0 }]).off).toBe(0);
+	});
+});
